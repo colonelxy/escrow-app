@@ -14,25 +14,25 @@ use {
 
 #[test]
 fn test_initialize() {
-    let program_id = escrow_app::id();
+    let program_id = escrow::id();
     let payer = Keypair::new();
     let counter = Pubkey::find_program_address(
-        &[escrow_app::constants::COUNTER_SEED],
+        &[escrow::constants::COUNTER_SEED],
         &program_id,
     )
     .0;
     let mut svm = LiteSVM::new();
     let bytes = include_bytes!(concat!(
         env!("CARGO_TARGET_TMPDIR"),
-        "/../deploy/escrow_app.so"
+        "/../deploy/escrow.so"
     ));
     svm.add_program(program_id, bytes).unwrap();
     svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
 
     let instruction = Instruction::new_with_bytes(
         program_id,
-        &escrow_app::instruction::Initialize {}.data(),
-        escrow_app::accounts::Initialize {
+        &escrow::instruction::Initialize {}.data(),
+        escrow::accounts::Initialize {
             payer: payer.pubkey(),
             counter,
             system_program: system_program::ID,
@@ -49,14 +49,14 @@ fn test_initialize() {
 
     let counter_account = svm.get_account(&counter).unwrap();
     let mut data: &[u8] = &counter_account.data;
-    let counter_state = escrow_app::state::Counter::try_deserialize(&mut data).unwrap();
+    let counter_state = escrow::state::Counter::try_deserialize(&mut data).unwrap();
     assert_eq!(counter_state.count, 0);
     assert_eq!(counter_state.authority, payer.pubkey());
 
     let instruction = Instruction::new_with_bytes(
         program_id,
-        &escrow_app::instruction::Increment {}.data(),
-        escrow_app::accounts::Increment {
+        &escrow::instruction::Increment {}.data(),
+        escrow::accounts::Increment {
             counter,
             authority: payer.pubkey(),
         }
@@ -72,7 +72,7 @@ fn test_initialize() {
 
     let counter_account = svm.get_account(&counter).unwrap();
     let mut data: &[u8] = &counter_account.data;
-    let counter_state = escrow_app::state::Counter::try_deserialize(&mut data).unwrap();
+    let counter_state = escrow::state::Counter::try_deserialize(&mut data).unwrap();
     assert_eq!(counter_state.count, 1);
     assert_eq!(counter_state.authority, payer.pubkey());
 }

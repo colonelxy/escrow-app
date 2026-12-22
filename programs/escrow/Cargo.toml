@@ -1,5 +1,5 @@
 [package]
-name = "escrow-app"
+name = "escrow"
 version = "0.1.0"
 description = "Created with Anchor"
 edition.workspace = true
@@ -7,7 +7,7 @@ rust-version.workspace = true
 
 [lib]
 crate-type = ["cdylib", "lib"]
-name = "escrow_app"
+name = "escrow"
 
 [features]
 default = []

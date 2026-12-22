@@ -9,10 +9,10 @@ pub use constants::*;
 pub use instructions::*;
 pub use state::*;
 
-declare_id!("39nHSiTLtmnEzMEAoafEuuyNuswQnGTzBmzVe84xNS4z");
+declare_id!("FwDWiJdYETm68GDifzJeJ6mnQWBwBnm6mLXzVVXj4yiT");
 
 #[program]
-pub mod escrow_app {
+pub mod escrow {
     use super::*;
 
     pub fn initialize(ctx: Context<Initialize>) -> Result<()> {

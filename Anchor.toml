@@ -7,13 +7,14 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-escrow_app = "39nHSiTLtmnEzMEAoafEuuyNuswQnGTzBmzVe84xNS4z"
+escrow = "FwDWiJdYETm68GDifzJeJ6mnQWBwBnm6mLXzVVXj4yiT"
 
 [provider]
 cluster = "localnet"
 wallet = "~/.config/solana/id.json"
 
+
 [scripts]
-test = "cargo test"
+test = "anchor build && cargo test --package escrow-app"
 
 [hooks]
