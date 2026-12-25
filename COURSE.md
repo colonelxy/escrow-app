@@ -315,24 +315,481 @@ Line by line:
 
 ### Piece 4 — The proof: T-01 test
 
-Tests use LiteSVM — an in-process Solana runtime. There is no validator, no
-Docker, no Node at test time. Create `programs/escrow-app/tests/escrow_app.rs`.
-The file has two parts: a small amount of plumbing (helpers that set up a fresh
-SVM with mints and ATAs) and the tests. Only T-01 exists for Step 1 — the other
-15 will be added as we build.
+Slow, line-by-line walkthrough
+This file is a test file for a Solana "escrow" program. Before going line-by-line, let me set the stage so nothing feels mysterious.
 
-The helpers (top half):
+Big-picture context (read this first)
+What is an escrow? It's a trustless swap. A "maker" locks 100 of Token A in a vault and says "I'll give these 100 A to anyone who gives me 50 of Token B." A "taker" later accepts. If no one accepts before a deadline, the maker can cancel and get their A back. This test file only tests the "maker creates the offer" part.
 
-- `new_fixture()` gives you a fresh LiteSVM with `maker`, `mint_a`, `mint_b`,
-  `maker_ata_a`, and minted tokens — all ready.
-- `load_program()` loads `target/deploy/escrow_app.so` into the VM.
-- `escrow_pda` and `vault_for` derive the two PDAs the instruction needs.
-- `make_offer_ix` builds the instruction bytes and account list.
-- `send_ok` sends a transaction and panics on error.
-- `read_escrow` and `token_balance` read state back.
+What is LiteSVM? A super-fast in-memory Solana simulator. Instead of running a real blockchain, tests spin up a fake one in RAM, load your compiled program (.so file), airdrop fake SOL, and send transactions. This makes tests run in milliseconds.
 
-You will not need to change these helpers — later steps only add new test
-functions.
+Key Solana words you'll see repeatedly:
+
+Keypair — a public key (address) + private key. Like a wallet.
+
+Pubkey — just an address (32 bytes).
+
+Mint — the "type" of token (e.g., USDC).
+
+ATA (Associated Token Account) — the standard place where a wallet stores a specific token. Derived deterministically from (wallet, mint).
+
+PDA (Program Derived Address) — an address owned by a program, derived from seeds. Programs can "sign" for these.
+
+Instruction — one action (like "transfer tokens").
+
+Transaction — a bundle of instructions signed by one or more keypairs.
+
+Anchor — a framework that simplifies writing Solana programs. #[program], accounts::..., instruction::... come from it.
+
+Now line by line.
+
+Imports
+rust
+use {
+    anchor_lang::{
+        prelude::Pubkey,
+        solana_program::{
+            instruction::Instruction,
+            program_pack::Pack,
+            system_program,
+        },
+        AccountDeserialize, InstructionData, ToAccountMetas,
+    },
+    litesvm::LiteSVM,
+    solana_clock::Clock,
+    solana_keypair::Keypair,
+    solana_message::{Message, VersionedMessage},
+    solana_signer::Signer,
+    solana_system_interface::instruction as system_instruction,
+    solana_transaction::versioned::VersionedTransaction,
+    spl_associated_token_account_interface::{
+        address::get_associated_token_address,
+        instruction::create_associated_token_account,
+    },
+    spl_token_interface::{
+        instruction as token_instruction,
+        state::{Account as TokenAccount, Mint},
+        ID as TOKEN_PROGRAM_ID,
+    },
+};
+anchor_lang::prelude::Pubkey — the 32-byte address type.
+
+instruction::Instruction — the struct describing one instruction (program ID + accounts + data).
+
+program_pack::Pack — trait giving .unpack() for token accounts and mints (used later to read token balances).
+
+system_program — the built-in Solana program that creates accounts and transfers SOL.
+
+AccountDeserialize — trait with .try_deserialize(), used to decode our escrow account's data.
+
+InstructionData — trait with .data(), used to serialize an Anchor instruction's arguments into bytes.
+
+ToAccountMetas — trait with .to_account_metas(None), converts Anchor's typed accounts struct into the flat list of account metas a transaction needs.
+
+LiteSVM — the in-memory Solana simulator.
+
+Clock — the on-chain clock sysvar (gives us unix_timestamp).
+
+Keypair — signer with public+private key.
+
+Message, VersionedMessage — the "message" part of a transaction (list of instructions + blockhash + signers). "Versioned" allows newer transaction formats.
+
+Signer — trait giving .pubkey() on a Keypair.
+
+system_instruction — helpers like create_account for the System program (aliased to avoid clashing with the word "system").
+
+VersionedTransaction — the actual transaction object you send.
+
+get_associated_token_address — computes the ATA address from (wallet, mint).
+
+create_associated_token_account — builds the instruction to create an ATA.
+
+token_instruction — SPL Token helpers (mint, transfer, etc.), aliased.
+
+TokenAccount, Mint — structs representing a token account and a mint.
+
+TOKEN_PROGRAM_ID — the fixed program ID of the SPL Token program.
+
+Constants
+rust
+const TOKEN_A_SUPPLY: u64 = 100;
+const TOKEN_B_SUPPLY: u64 = 100;
+How many units of Token A (minted to the maker) and Token B (minted to the taker) we create. These are test fixture values, not real supplies.
+
+The Fixture struct
+rust
+struct Fixture {
+    svm: LiteSVM,
+    maker: Keypair,
+    taker: Keypair,
+    mint_a: Keypair,
+    mint_b: Keypair,
+    maker_ata_a: Pubkey,
+    maker_ata_b: Pubkey,
+    taker_ata_a: Pubkey,
+    taker_ata_b: Pubkey,
+}
+A Fixture is a "prepared world" for a test. It bundles:
+
+the simulated chain (svm),
+
+the two users (maker, taker),
+
+the two token types (mint_a, mint_b),
+
+and the four ATAs (maker's A, maker's B, taker's A, taker's B).
+
+Why keep all of this in one struct? So each test can call new_fixture() and immediately have a ready-to-use chain with users, mints, and funded token accounts — no need to repeat setup logic in every test.
+
+load_program — loads your compiled escrow program into the simulator
+rust
+fn load_program(svm: &mut LiteSVM) {
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_TARGET_TMPDIR"),
+        "/../deploy/escrow.so"
+    ));
+    svm.add_program(escrow::id(), bytes).unwrap();
+}
+include_bytes! reads a file at compile time and embeds its contents as &[u8].
+
+env!("CARGO_TARGET_TMPDIR") is a Cargo-provided path to the test build's tmp directory. We walk up one directory (/..) and into deploy/ to find the compiled program named escrow.so. This is the built Solana program binary.
+
+svm.add_program(escrow::id(), bytes) tells the simulator: "when someone calls program ID escrow::id(), run these bytes." escrow::id() comes from your program crate's declare_id!.
+
+.unwrap() panics on failure; fine in a test.
+
+Without this step, transactions to escrow::id() would fail because the simulator wouldn't know the program.
+
+new_fixture — builds the whole test world
+This is the big setup function. I'll break it into chunks.
+
+Create simulator, load program, generate keys
+rust
+let mut svm = LiteSVM::new();
+load_program(&mut svm);
+
+let maker = Keypair::new();
+let taker = Keypair::new();
+let mint_a = Keypair::new();
+let mint_b = Keypair::new();
+LiteSVM::new() creates an empty fake chain.
+
+load_program registers the escrow program.
+
+Keypair::new() generates a fresh random keypair for each role. mint_a and mint_b are also keypairs — mints are created as regular accounts whose address we get to choose, so generating a keypair and using its pubkey is the standard way.
+
+Give both users SOL
+rust
+svm.airdrop(&maker.pubkey(), 10_000_000_000).unwrap();
+svm.airdrop(&taker.pubkey(), 10_000_000_000).unwrap();
+airdrop gives the address lamports (1 SOL = 1_000_000_000 lamports), so they can pay transaction fees and rent. 10 SOL each. .pubkey() comes from the Signer trait.
+
+Create and initialize the two mints
+rust
+let mint_rent = svm.minimum_balance_for_rent_exemption(Mint::LEN);
+for mint in [&mint_a, &mint_b] {
+    let ixs = [
+        system_instruction::create_account(
+            &maker.pubkey(),          // who pays rent
+            &mint.pubkey(),           // new account address
+            mint_rent,                // lamports to deposit
+            Mint::LEN as u64,         // account data size
+            &TOKEN_PROGRAM_ID,        // owner program
+        ),
+        token_instruction::initialize_mint2(
+            &TOKEN_PROGRAM_ID,
+            &mint.pubkey(),           // mint to initialize
+            &maker.pubkey(),          // mint authority (who can mint)
+            None,                     // freeze authority (none)
+            6,                        // decimals
+        )
+        .unwrap(),
+    ];
+    send_ok(&mut svm, &ixs, &maker, &[&maker, mint]);
+}
+Key Solana idea: an account is just a byte buffer with an owner. To create a token mint you do two things:
+
+system_instruction::create_account — makes a new account at address mint.pubkey(), pays rent (mint_rent), sets its data size to Mint::LEN, and hands ownership to the SPL Token program. The maker pays for it.
+
+token_instruction::initialize_mint2 — tells the SPL Token program to treat those bytes as a mint, with the maker as the authority who can mint new tokens, 6 decimals.
+
+Then send_ok(&mut svm, &ixs, &maker, &[&maker, mint]) submits both instructions in one transaction, signed by both the maker (payer) and the new mint keypair (proof the new account's key is ours). The loop repeats this for mint_a and mint_b.
+
+mint_rent is the minimum lamports to keep the account "rent-exempt" forever — required in Solana since accounts that fall below the threshold get deleted.
+
+Compute the four ATA addresses
+rust
+let maker_ata_a = get_associated_token_address(&maker.pubkey(), &mint_a.pubkey());
+let maker_ata_b = get_associated_token_address(&maker.pubkey(), &mint_b.pubkey());
+let taker_ata_a = get_associated_token_address(&taker.pubkey(), &mint_a.pubkey());
+let taker_ata_b = get_associated_token_address(&taker.pubkey(), &mint_b.pubkey());
+An ATA is the canonical token account for a (wallet, mint) pair — derived from those two addresses plus the Associated Token Program ID. So you don't generate it; you compute it. Here we compute the four combinations the test needs.
+
+Create those ATAs on-chain
+rust
+let create_atas = [
+    create_associated_token_account(&maker.pubkey(), &maker.pubkey(), &mint_a.pubkey(), &TOKEN_PROGRAM_ID),
+    create_associated_token_account(&maker.pubkey(), &maker.pubkey(), &mint_b.pubkey(), &TOKEN_PROGRAM_ID),
+    create_associated_token_account(&maker.pubkey(), &taker.pubkey(), &mint_a.pubkey(), &TOKEN_PROGRAM_ID),
+    create_associated_token_account(&maker.pubkey(), &taker.pubkey(), &mint_b.pubkey(), &TOKEN_PROGRAM_ID),
+];
+send_ok(&mut svm, &create_atas, &maker, &[&maker]);
+create_associated_token_account(payer, owner, mint, token_program) builds an instruction that creates the ATA. Note the first arg is who pays and the second is who owns the token account — that's why the maker pays for the taker's ATAs too. All four instructions fit in one transaction; only the maker signs (paying).
+
+Mint tokens to the right owners
+rust
+let fund = [
+    token_instruction::mint_to(
+        &TOKEN_PROGRAM_ID,
+        &mint_a.pubkey(),      // mint
+        &maker_ata_a,          // destination token account
+        &maker.pubkey(),       // authority (matches mint authority)
+        &[],                   // extra signers (none)
+        TOKEN_A_SUPPLY,        // amount = 100
+    ).unwrap(),
+    token_instruction::mint_to(
+        &TOKEN_PROGRAM_ID,
+        &mint_b.pubkey(),
+        &taker_ata_b,
+        &maker.pubkey(),
+        &[],
+        TOKEN_B_SUPPLY,
+    ).unwrap(),
+];
+send_ok(&mut svm, &fund, &maker, &[&maker]);
+Now the balances are:
+
+Maker holds 100 of Token A.
+
+Taker holds 100 of Token B.
+
+This matches the escrow idea: maker wants to swap A for B, taker has the B. Notice maker gets A (their offered token) and taker gets B (their offered token) — the "side" of the trade each will contribute.
+
+Return the world
+rust
+Fixture { svm, maker, taker, mint_a, mint_b, maker_ata_a, maker_ata_b, taker_ata_a, taker_ata_b }
+Just packs everything into the struct and hands it to the caller. The test can now use f.maker, f.maker_ata_a, etc.
+
+Three small helpers
+The escrow PDA
+rust
+fn escrow_pda(maker: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"escrow", maker.as_ref()], &escrow::id()).0
+}
+find_program_address(seeds, program_id) returns (address, bump). We take the address (.0). The seeds are the byte string "escrow" plus the maker's address — meaning each maker gets a unique escrow account, so one maker can't accidentally reuse another's. This is a PDA: an address that is not a normal keypair, so no private key exists for it. Only the escrow program can "sign" for it via invoke_signed. That's why the program can safely hold the vault's tokens.
+
+The vault ATA
+rust
+fn vault_for(escrow: &Pubkey, mint_a: &Pubkey) -> Pubkey {
+    get_associated_token_address(escrow, mint_a)
+}
+The vault is just the ATA owned by the escrow PDA for mint_a. Convenient: the escrow PDA owns the vault, so the program controls funds.
+
+Build a MakeOffer instruction
+rust
+fn make_offer_ix(
+    token_a_offered_amount: u64,
+    token_b_wanted_amount: u64,
+    expires_at: i64,
+    maker: Pubkey,
+    maker_ata_a: Pubkey,
+    escrow: Pubkey,
+    vault: Pubkey,
+    token_mint_a: Pubkey,
+    token_mint_b: Pubkey,
+) -> Instruction {
+    let accounts = escrow::accounts::MakeOffer {
+        maker,
+        escrow,
+        token_mint_a,
+        token_mint_b,
+        maker_ata_a,
+        vault,
+        associated_token_program: spl_associated_token_account_interface::program::id(),
+        token_program: TOKEN_PROGRAM_ID,
+        system_program: system_program::ID,
+    };
+    let data = escrow::instruction::MakeOffer {
+        token_a_offered_amount,
+        token_b_wanted_amount,
+        expires_at,
+    }.data();
+
+    Instruction {
+        program_id: escrow::id(),
+        accounts: accounts.to_account_metas(None),
+        data,
+    }
+}
+Anchor autogenerates two helper types for every instruction in your program:
+
+escrow::accounts::MakeOffer — a typed struct listing every account the instruction expects, in the exact order your #[derive(Accounts)] struct declared. You fill in real addresses here. associated_token_program and token_program are filled with constant program IDs; system_program is system_program::ID. .to_account_metas(None) turns this typed struct into the flat Vec<AccountMeta> a raw Instruction needs.
+
+escrow::instruction::MakeOffer — a typed struct for the arguments. .data() (from InstructionData) serializes those arguments into the byte slice that becomes the instruction's data payload.
+
+Then we assemble an Instruction from three parts:
+
+program_id — which program handles this,
+
+accounts — flat list of accounts,
+
+data — serialized arguments.
+
+That's exactly what the escrow program will receive on-chain, but packaged manually so our test can control it precisely.
+
+Send a transaction and panic on failure
+rust
+fn send_ok(svm: &mut LiteSVM, ixs: &[Instruction], payer: &Keypair, signers: &[&Keypair]) {
+    let blockhash = svm.latest_blockhash();
+    let msg = Message::new_with_blockhash(ixs, Some(&payer.pubkey()), &blockhash);
+    let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(msg), signers).unwrap();
+    if let Err(err) = svm.send_transaction(tx) {
+        panic!("transaction failed: {:?}\nlogs:\n{}", err.err, err.meta.pretty_logs());
+    }
+}
+svm.latest_blockhash() — every Solana transaction needs a recent blockhash (a "freshness" token). We grab the current one.
+
+Message::new_with_blockhash(ixs, Some(&payer.pubkey()), &blockhash) — bundles instructions into a message, with the payer's pubkey marked as the fee payer. Message dedupes account metas and orders them so the fee payer comes first.
+
+VersionedTransaction::try_new(VersionedMessage::Legacy(msg), signers) — signs the message with all provided signers and wraps it as a transaction. It verifies that every account marked as a signer actually signed; if not, it returns Err and .unwrap() panics.
+
+svm.send_transaction(tx) — runs it. On success, Ok. On failure, you get an error with err.meta.pretty_logs() — the program's msg! output, which is the most useful debugging info. The panic! includes those logs so test failures are readable.
+
+This helper is the "submit and require success" pattern used everywhere in the test.
+
+Read the escrow account
+rust
+fn read_escrow(svm: &LiteSVM, escrow: &Pubkey) -> escrow::Escrow {
+    let account = svm.get_account(escrow).expect("escrow account missing");
+    let mut data: &[u8] = &account.data;
+    escrow::Escrow::try_deserialize(&mut data).unwrap()
+}
+svm.get_account returns the raw account (lamports + bytes + owner) at that address.
+
+escrow::Escrow::try_deserialize(&mut data) uses Anchor's AccountDeserialize to parse those bytes back into your typed struct. Anchor prepends an 8-byte discriminator to every account it owns, so .try_deserialize verifies that discriminator and then decodes the fields.
+
+The &mut on data is required because Anchor's deserializer consumes bytes from the slice as it reads.
+
+We now have a typed Escrow struct with .initial_a, .remaining_a, etc.
+
+Read a token account balance
+rust
+fn token_balance(svm: &LiteSVM, token_account: &Pubkey) -> u64 {
+    let account = svm.get_account(token_account).expect("token account missing");
+    TokenAccount::unpack(&account.data).expect("invalid token account").amount
+}
+TokenAccount::unpack(&account.data) uses the SPL Token Pack trait to parse the raw bytes into a TokenAccount struct.
+
+.amount is the field we want — the balance.
+
+Cheap and direct way to assert on-chain state.
+
+"One hour from now"
+rust
+fn future(svm: &LiteSVM) -> i64 {
+    let clock: Clock = svm.get_sysvar();
+    clock.unix_timestamp + 3_600
+}
+svm.get_sysvar::<Clock>() reads the simulator's Clock sysvar. unix_timestamp is the simulated chain time in seconds. Adding 3,600 gives an expiry one hour in the future, guaranteed to be after "now" so the MakeOffer instruction's expiry check passes. Using the chain's clock (rather than SystemTime::now) is the correct way — the on-chain program only sees Clock, not your real machine's clock.
+
+The test itself
+rust
+#[test]
+fn t01_make_offer_store_terms() {
+#[test] marks this as a Rust test. t01_... is a naming convention: test 1, and the name describes what it checks ("making an offer stores the terms").
+
+Arrange
+rust
+let mut f = new_fixture();
+let escrow = escrow_pda(&f.maker.pubkey());
+let vault = vault_for(&escrow, &f.mint_a.pubkey());
+let expires_at = future(&f.svm);
+Build the world (f).
+
+Compute the escrow PDA for the maker.
+
+Compute the vault ATA (escrow owns it, holding Token A).
+
+Pick an expiry an hour ahead.
+
+At this point nothing has been sent to the chain yet — we've just computed addresses.
+
+Build and send the instruction
+rust
+let ix = make_offer_ix(
+    100,            // token_a_offered_amount
+    50,             // token_b_wanted_amount
+    expires_at,
+    f.maker.pubkey(),
+    f.maker_ata_a,
+    escrow,
+    vault,
+    f.mint_a.pubkey(),
+    f.mint_b.pubkey(),
+);
+
+send_ok(&mut f.svm, &[ix], &f.maker, &[&f.maker]);
+We ask the program to create an offer: "I'll give 100 of A if someone gives me 50 of B, valid until expires_at." Only the maker signs. The program is expected to:
+
+Create the escrow account (as the PDA) storing the terms,
+
+Create/initialize the vault ATA owned by the escrow,
+
+Transfer 100 A from maker_ata_a into vault.
+
+send_ok would panic with logs if any of that failed.
+
+Assert the on-chain results
+rust
+let e = read_escrow(&f.svm, &escrow);
+assert_eq!(e.initial_a, 100);
+assert_eq!(e.total_b_wanted, 50);
+assert_eq!(e.remaining_a, 100);
+assert_eq!(e.remaining_b, 50);
+We deserialize the escrow account and check the stored fields:
+
+initial_a = original amount offered (100),
+
+total_b_wanted = total B requested (50),
+
+remaining_a = how much A is still unclaimed (100 — nobody has taken any yet),
+
+remaining_b = how much B is still needed (50).
+
+initial_a and remaining_a differ only after a partial take. remaining_a/remaining_b are the "live" amounts, so a taker can make multiple smaller trades against the same escrow. Right now, they're equal to the initial values.
+
+rust
+assert_eq!(token_balance(&f.svm, &vault), 100);
+assert_eq!(token_balance(&f.svm, &f.maker_ata_a), 0);
+assert_eq!(token_balance(&f.svm, &f.maker_ata_b), 0);
+Final state checks on token balances:
+
+Vault now holds 100 A — the maker's deposit landed there.
+
+Maker's A account is now 0 — they gave all 100 A to the vault.
+
+Maker's B account is 0 — the maker never had any B (we minted B to the taker), so obviously still 0. This is a sanity check that the instruction didn't accidentally mint or transfer B to the maker.
+
+The test ends without errors, so MakeOffer behaves as expected.
+
+Putting it together
+This file is a self-contained integration test for the MakeOffer instruction:
+
+new_fixture builds a full simulated world with two users, two tokens, funded ATAs, and loads your compiled program.
+
+Helper functions (escrow_pda, vault_for, make_offer_ix, send_ok, read_escrow, token_balance, future) hide the boilerplate so the test reads like plain English.
+
+t01_make_offer_store_terms sends a MakeOffer with concrete numbers, then asserts the escrow account's fields and three token balances match what an honest escrow should produce.
+
+The trickiest concepts, once more, because beginners usually trip on these:
+
+ATAs vs. PDAs vs. keypairs. ATA = canonical token account (deterministic from wallet+mint). PDA = program-owned address that no one holds a private key for. Keypair = a real signable address. The vault is an ATA owned by a PDA, which is why only the program can move funds out of it.
+
+Instructions vs. transactions. A transaction is a signed bundle of instructions. send_ok is a thin wrapper that builds one, signs it, and refuses to continue on failure.
+
+Anchor autogenerated types. escrow::accounts::MakeOffer (which accounts) and escrow::instruction::MakeOffer (which arguments) are generated from your #[program] and #[derive(Accounts)] declarations — you never write them by hand.
+
+Reading on-chain state in tests. Two different tools for two different byte layouts: try_deserialize for Anchor accounts (escrow) and unpack for SPL Token accounts (ATAs).
 
 The test (bottom half):
 
