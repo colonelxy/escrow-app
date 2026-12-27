@@ -3,6 +3,10 @@ use anchor_spl::{
     associated_token::AssociatedToken,
     token::{self, Mint, Token, TokenAccount, Transfer},
 };
+
+const TOKEN_A_SUPPLY: u64 = 100;
+const TOKEN_B_SUPPLY: u64 = 100;
+
 // Program ID
 declare_id!("FwDWiJdYETm68GDifzJeJ6mnQWBwBnm6mLXzVVXj4yiT");
 
@@ -58,4 +62,19 @@ pub struct MakeOffer<'info> {
     pub vault: Account<'info, TokenAccount>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub token_program: Program<'info, Token>,
+}
+
+// The program module
+#[program]
+pub mod escrow {
+    use super::*;
+
+    pub fn make_offer(
+        ctx: Context<MakeOffer>,
+        token_a_offered_amount: u64,
+        token_b_wanted_amount: u64,
+        expires_at: i64,
+    ) -> Result<()> {
+        Ok(())
+    }
 }

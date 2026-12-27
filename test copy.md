@@ -1,22 +1,6 @@
 
 
-The program module
-rust
-#[program]
-pub mod escrow {
-    use super::*;
-#[program] — Anchor scans this module and turns every pub fn that takes Context<T> into an on-chain instruction. It generates escrow::instruction::<Name> structs (used by the test's escrow::instruction::MakeOffer { ... }.data()), the program entrypoint, and account-metas derivation.
 
-use super::*; — pulls Escrow, MakeOffer, the spl types, and Result into scope.
-
-rust
-    pub fn make_offer(
-        ctx: Context<MakeOffer>,
-        token_a_offered_amount: u64,
-        token_b_wanted_amount: u64,
-        expires_at: i64,
-    ) -> Result<()> {
-ctx: Context<MakeOffer> — the Anchor-generated context wrapping the validated accounts. Access them as ctx.accounts.maker, ctx.accounts.escrow, etc.
 
 The three u64/i64 parameters must match the #[instruction(...)] declaration in MakeOffer.
 
