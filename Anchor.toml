@@ -15,6 +15,6 @@ wallet = "~/.config/solana/id.json"
 
 
 [scripts]
-test = "anchor build && cargo test --package escrow"
+test = "cargo test"
 
 [hooks]
