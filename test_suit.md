@@ -6,3 +6,6 @@ anchor idl build -p escrow -o target/idl/escrow.json
 cp target/idl/escrow.json idls/escrow.json
 # 4. Run tests
 cargo test
+
+
+https://www.litesvm.com/docs/getting-started
