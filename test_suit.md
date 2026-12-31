@@ -1,3 +1,6 @@
+https://www.litesvm.com/docs/getting-started
+
+
 # 1. Change your program code in programs/escrow/src/lib.rs
 # 2. Rebuild for v0
 anchor build --arch v0 --no-idl
@@ -8,4 +11,9 @@ cp target/idl/escrow.json idls/escrow.json
 cargo test
 
 
-https://www.litesvm.com/docs/getting-started
+Rule: **change `src/lib.rs` → rerun Step 2 → rerun tests.** Otherwise LiteSVM runs the
+old bytecode and your test may pass/fail against stale code.
+
+
+# 5. Run tests with the new IDL
+cargo test --features idl

@@ -36,6 +36,7 @@ anchor-litesvm = "0.4.0"
 litesvm-utils = "0.4.0"
 anchor-lang = "1"
 solana-sdk = "3"
+litesvm = "0.11"
 
 
 [lints.rust]

@@ -1,80 +1,43 @@
-use anchor_lang::prelude::*;
-use anchor_spl::{
-    associated_token::AssociatedToken,
-    token::{self, Mint, Token, TokenAccount, Transfer},
+use anchor_lang::{
+    solana_program::{program_pack::Pack, system_program},
+    AccountDeserialize, InstructionData, ToAccountMetas,
+};
+
+use litesvm::LiteSVM;
+use solana_clock::Clock;
+use solana_sdk::{
+    instruction::Instruction,
+    pubkey::Pubkey,
+    signature::{Keypair, Signer},
+    transaction::Transaction,
+};
+
+use solana_system_interface::instruction as system_instruction;
+use spl_associated_token_account_interface::{
+    address::get_associated_token_address, instruction::create_associated_token_account,
+};
+
+use spl_token_interface::{
+    instruction as token_instruction,
+    state::{Account as TokenAccount, Mint},
+    ID as TOKEN_PROGRAM_ID,
 };
 
 const TOKEN_A_SUPPLY: u64 = 100;
 const TOKEN_B_SUPPLY: u64 = 100;
 
-// Program ID
-declare_id!("FwDWiJdYETm68GDifzJeJ6mnQWBwBnm6mLXzVVXj4yiT");
+#[test]
+fn smoke_airdrop_funds_account() {
+    // New in-memory chain
+    let mut svm = LiteSVM::new();
 
-// The Escrow account
-#[account]
-#[derive(InitSpace)]
-pub struct Escrow {
-    pub maker: Pubkey,
-    pub token_mint_a: Pubkey,
-    pub token_mint_b: Pubkey,
-    pub initial_a: u64,
-    pub remaining_a: u64,
-    pub total_b_wanted: u64,
-    pub remaining_b: u64,
-    pub expires_at: i64,
-    pub bump: u8,
-}
+    // a fresh walllet
+    let user = Keypair::new();
 
-// The MakeOffer accounts struct
-#[derive(Accounts)]
-#[instruction(token_a_offered_amount: u64, token_b_wanted_amount: u64, expires_at:i64)]
-pub struct MakeOffer<'info> {
-    #[account(mut)]
-    pub maker: Signer<'info>,
+    // Airdop 1 pseudo SOL to user wallet
+    svm.airdrop(&user.pubkey(), 1_000_000_000).unwrap();
 
-    pub system_program: Program<'info, System>,
-
-    #[account(
-        init,
-        payer= maker,
-        space = 8 + Escrow:: INIT_SPACE,
-        seeds = [b"escrow", maker.key().as_ref()],
-        bump,
-    )]
-    pub escrow: Account<'info, Escrow>,
-
-    pub token_mint_a: Account<'info, Mint>,
-    pub token_mint_b: Account<'info, Mint>,
-
-    #[account(
-        mut,
-        associated_token::mint = token_mint_a,
-        associated_token::authority = maker,
-    )]
-    pub maker_ata_a: Account<'info, TokenAccount>,
-
-    #[account(
-        init,
-        payer = maker,
-        associated_token::mint = token_mint_a,
-        associated_token::authority = escrow,
-    )]
-    pub vault: Account<'info, TokenAccount>,
-    pub associated_token_program: Program<'info, AssociatedToken>,
-    pub token_program: Program<'info, Token>,
-}
-
-// The program module
-#[program]
-pub mod escrow {
-    use super::*;
-
-    pub fn make_offer(
-        ctx: Context<MakeOffer>,
-        token_a_offered_amount: u64,
-        token_b_wanted_amount: u64,
-        expires_at: i64,
-    ) -> Result<()> {
-        Ok(())
-    }
+    let balance = svm.get_balance(&user.pubkey()).unwrap();
+    assert_eq!(balance, 1_000_000_000);
+    println!("Account funded with {} SOL", balance as f64 / 1e9);
 }
